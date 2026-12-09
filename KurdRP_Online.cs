@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Windows.Forms;
 using GTA;
 using GTA.Math;
 using GTA.Native;
@@ -11,7 +10,9 @@ public class KurdRP_Online : Script
     private enum ActiveMenu { None, RoleMain, RolePolice, RoleGang, PoliceAction, RobberyPocket, Garage }
     private ActiveMenu currentMenu = ActiveMenu.None;
     private int selectedIndex = 0;
-    private bool firstSpawnDone = false;
+    private int tickCounter = 0;
+    private bool initialMenuOpened = false;
+    private bool wasInMultiplayer = false;
 
     private bool amICuffed = false;
     private Ped targetPed = null;
@@ -22,11 +23,11 @@ public class KurdRP_Online : Script
 
     private Vector3 garagePos = new Vector3(435.5f, -1017.5f, 27.7f);
     private bool inGarageZone = false;
+    private int buttonCooldown = 0;
 
     public KurdRP_Online()
     {
         Tick += OnTick;
-        KeyDown += OnKeyDown;
     }
 
     private void OnTick(object sender, EventArgs e)
@@ -34,18 +35,64 @@ public class KurdRP_Online : Script
         Ped player = Game.Player.Character;
         if (player == null || !player.Exists()) return;
 
-        if (!firstSpawnDone && !Game.IsLoading)
+        // ١. پاککردنەوەی نەخشە
+        CleanMapBlips();
+
+        // ٢. کردنەوەی خۆکاری Role Selector لە سەرەتای یارییەکە و لە کاتی چوونە ناو ڕوومی ئۆنلاین
+        tickCounter++;
+        bool isNetworked = Function.Call<bool>(Hash.NETWORK_IS_SESSION_STARTED);
+
+        if (!initialMenuOpened && tickCounter > 100 && !Function.Call<bool>(Hash.IS_SCREEN_FADED_OUT))
         {
-            firstSpawnDone = true;
+            initialMenuOpened = true;
             OpenMenu(ActiveMenu.RoleMain);
+        }
+
+        if (isNetworked && !wasInMultiplayer)
+        {
+            wasInMultiplayer = true;
+            OpenMenu(ActiveMenu.RoleMain);
+        }
+        else if (!isNetworked)
+        {
+            wasInMultiplayer = false;
+        }
+
+        // ٣. کردنەوەی مێنیوەکان بە دوگمەکانی سەر شاشەی ئایفۆن (بەبێ پێویستبوون بە کیبۆرد!)
+        if (buttonCooldown > 0) buttonCooldown--;
+        if (buttonCooldown == 0)
+        {
+            // Aim (25) + Cover / RB (44) = کردنەوەی مێنیوی پۆلیس و دزیکردن
+            bool aimPressed = Function.Call<bool>(Hash.IS_CONTROL_PRESSED, 0, 25) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED, 0, 25);
+            bool coverJustPressed = Function.Call<bool>(Hash.IS_CONTROL_JUST_PRESSED, 0, 44) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 44);
+            bool stealthJustPressed = Function.Call<bool>(Hash.IS_CONTROL_JUST_PRESSED, 0, 36) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 36);
+
+            if (aimPressed && coverJustPressed)
+            {
+                buttonCooldown = 15;
+                if (currentMenu == ActiveMenu.PoliceAction || currentMenu == ActiveMenu.RobberyPocket)
+                    currentMenu = ActiveMenu.None;
+                else
+                    OpenMenu(ActiveMenu.PoliceAction);
+            }
+            // Aim (25) + Stealth / L3 (36) = کردنەوەی مێنیوی Role Selector
+            else if (aimPressed && stealthJustPressed)
+            {
+                buttonCooldown = 15;
+                if (currentMenu == ActiveMenu.RoleMain || currentMenu == ActiveMenu.RolePolice || currentMenu == ActiveMenu.RoleGang)
+                    currentMenu = ActiveMenu.None;
+                else
+                    OpenMenu(ActiveMenu.RoleMain);
+            }
         }
 
         CheckCuffStatus(player);
 
+        // ٤. بازنەی گەراجی پۆلیس لە Mission Row
         float distToGarage = player.Position.DistanceTo(garagePos);
-        if (distToGarage < 40.0f)
+        if (distToGarage < 45.0f)
         {
-            World.DrawMarker(MarkerType.VerticalCylinder, garagePos, Vector3.Zero, Vector3.Zero, new Vector3(3.0f, 3.0f, 1.0f), Color.FromArgb(150, 0, 110, 255));
+            Function.Call(Hash.DRAW_MARKER, 1, garagePos.X, garagePos.Y, garagePos.Z - 1.0f, 0f, 0f, 0f, 0f, 0f, 0f, 2.5f, 2.5f, 1.0f, 0, 110, 255, 160, false, true, 2, false, null, null, false);
             if (distToGarage < 2.2f && !player.IsInVehicle())
             {
                 if (!inGarageZone && currentMenu == ActiveMenu.None)
@@ -61,27 +108,25 @@ public class KurdRP_Online : Script
             }
         }
 
+        // ٥. کۆنتڕۆڵ و کێشانی مێنیوەکە
         if (currentMenu != ActiveMenu.None)
         {
             HandleMenuControls();
             DrawKurdMenu();
         }
     }
-    private void OnKeyDown(object sender, KeyEventArgs e)
+    private void CleanMapBlips()
     {
-        if (e.KeyCode == Keys.F4)
+        int blip = Function.Call<int>(Hash.GET_FIRST_BLIP_INFO_ID, 1);
+        for (int i = 0; i < 600; i++)
         {
-            if (currentMenu == ActiveMenu.PoliceAction || currentMenu == ActiveMenu.RobberyPocket)
-                currentMenu = ActiveMenu.None;
-            else
-                OpenMenu(ActiveMenu.PoliceAction);
-        }
-        else if (e.KeyCode == Keys.F5)
-        {
-            if (currentMenu == ActiveMenu.RoleMain || currentMenu == ActiveMenu.RolePolice || currentMenu == ActiveMenu.RoleGang)
-                currentMenu = ActiveMenu.None;
-            else
-                OpenMenu(ActiveMenu.RoleMain);
+            if (i == 1 || i == 60 || i == 8) continue;
+            int b = Function.Call<int>(Hash.GET_FIRST_BLIP_INFO_ID, i);
+            while (Function.Call<bool>(Hash.DOES_BLIP_EXIST, b))
+            {
+                Function.Call(Hash.SET_BLIP_ALPHA, b, 0);
+                b = Function.Call<int>(Hash.GET_NEXT_BLIP_INFO_ID, i);
+            }
         }
     }
 
@@ -89,7 +134,7 @@ public class KurdRP_Online : Script
     {
         currentMenu = menu;
         selectedIndex = 0;
-        Audio.PlaySoundFrontend("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+        Function.Call(Hash.PLAY_SOUND_FRONTEND, -1, "SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET", true);
     }
 
     private void CheckCuffStatus(Ped player)
@@ -100,23 +145,22 @@ public class KurdRP_Online : Script
             if (cuffed && !amICuffed)
             {
                 amICuffed = true;
-                GTA.UI.Notification.Show("~r~To kalapcha krayt la layan hawrekawa!");
+                ShowNotif("~r~To kalapcha krayt la layan hawrekawa!");
             }
             else if (!cuffed && amICuffed)
             {
                 amICuffed = false;
                 player.Task.ClearAll();
-                GTA.UI.Notification.Show("~g~Kalapchakat krayawa!");
+                ShowNotif("~g~Kalapchakat krayawa!");
             }
         }
 
         if (amICuffed)
         {
-            Game.DisableControlThisFrame(GTA.Control.Attack);
-            Game.DisableControlThisFrame(GTA.Control.Attack2);
-            Game.DisableControlThisFrame(GTA.Control.Aim);
-            Game.DisableControlThisFrame(GTA.Control.SelectWeapon);
-            Game.DisableControlThisFrame(GTA.Control.Enter);
+            Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 24, true);
+            Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 25, true);
+            Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 37, true);
+            Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 23, true);
             if (!Function.Call<bool>(Hash.IS_ENTITY_PLAYING_ANIM, player, "mp_arresting", "idle", 3))
             {
                 Function.Call(Hash.REQUEST_ANIM_DICT, "mp_arresting");
@@ -130,26 +174,36 @@ public class KurdRP_Online : Script
         int itemCount = GetMenuItems().Count;
         if (itemCount == 0) return;
 
-        if (Game.IsControlJustPressed(GTA.Control.FrontendUp) || Game.IsControlJustPressed(GTA.Control.PhoneUp))
+        // ڕێگریکردن لە بازدان و ڕاکردن لە کاتی بەکارهێنانی مێنیو
+        Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 21, true); // Sprint (A)
+        Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 22, true); // Jump (X)
+        Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 27, true); // Phone Up
+        Function.Call(Hash.DISABLE_CONTROL_ACTION, 0, 173, true); // Phone Down
+
+        // جوڵە بۆ سەرەوە (D-Pad Up = 172 یان 27)
+        if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 172) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 27))
         {
             selectedIndex = (selectedIndex - 1 + itemCount) % itemCount;
-            Audio.PlaySoundFrontend("NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+            Function.Call(Hash.PLAY_SOUND_FRONTEND, -1, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET", true);
         }
-        else if (Game.IsControlJustPressed(GTA.Control.FrontendDown) || Game.IsControlJustPressed(GTA.Control.PhoneDown))
+        // جوڵە بۆ خوارەوە (D-Pad Down = 173 یان 187)
+        else if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 173) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 187))
         {
             selectedIndex = (selectedIndex + 1) % itemCount;
-            Audio.PlaySoundFrontend("NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+            Function.Call(Hash.PLAY_SOUND_FRONTEND, -1, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET", true);
         }
 
-        if (Game.IsControlJustPressed(GTA.Control.FrontendAccept) || Game.IsControlJustPressed(GTA.Control.Sprint))
+        // هەڵبژاردن بە دوگمەی Sprint (A = 21) یان FrontendAccept (201)
+        if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 21) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 201))
         {
-            Audio.PlaySoundFrontend("SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+            Function.Call(Hash.PLAY_SOUND_FRONTEND, -1, "SELECT", "HUD_FRONTEND_DEFAULT_SOUNDSET", true);
             ExecuteMenuAction();
         }
 
-        if (Game.IsControlJustPressed(GTA.Control.FrontendCancel) || Game.IsControlJustPressed(GTA.Control.Jump))
+        // گەڕانەوە / داخستن بە دوگمەی Jump (X = 22) یان FrontendCancel (202)
+        if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 22) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 202))
         {
-            Audio.PlaySoundFrontend("BACK", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+            Function.Call(Hash.PLAY_SOUND_FRONTEND, -1, "BACK", "HUD_FRONTEND_DEFAULT_SOUNDSET", true);
             if (currentMenu == ActiveMenu.RolePolice || currentMenu == ActiveMenu.RoleGang)
                 OpenMenu(ActiveMenu.RoleMain);
             else if (currentMenu == ActiveMenu.RobberyPocket)
@@ -233,11 +287,11 @@ public class KurdRP_Online : Script
             if (selectedIndex == 0)
             {
                 if (targetCash <= 0)
-                    GTA.UI.Notification.Show("~r~Hich parayaki cashi pe niya!");
+                    ShowNotif("~r~Hich parayaki cashi pe niya!");
                 else
                 {
                     Game.Player.Money += targetCash;
-                    GTA.UI.Notification.Show("~g~$" + targetCash + " Cash zyad bu bo naw parakant!");
+                    ShowNotif("~g~$" + targetCash + " Cash zyad bu bo naw parakant!");
                     targetCash = 0;
                 }
             }
@@ -249,13 +303,13 @@ public class KurdRP_Online : Script
                     WeaponHash wh = targetWeapons[wIdx];
                     if (player.Weapons.HasWeapon(wh))
                     {
-                        GTA.UI.Notification.Show("~r~Am chakat peshtr peya, natwanit bibayt!");
+                        ShowNotif("~r~Am chakat peshtr peya, natwanit bibayt!");
                     }
                     else
                     {
                         player.Weapons.Give(wh, 120, true, true);
                         if (targetPed != null && targetPed.Exists()) targetPed.Weapons.Remove(wh);
-                        GTA.UI.Notification.Show("~g~Chak u (120) fishak zyad bun bo naw ashyakant!");
+                        ShowNotif("~g~Chak u (120) fishak zyad bun bo naw ashyakant!");
                         targetWeapons.RemoveAt(wIdx);
                         targetWeaponNames.RemoveAt(wIdx);
                     }
@@ -271,12 +325,16 @@ public class KurdRP_Online : Script
     }
     private void ChangePlayerModel(string modelName)
     {
-        Model model = new Model(modelName);
-        model.Request(2000);
-        if (model.IsInCdImage && model.IsValid)
+        int hash = Function.Call<int>(Hash.GET_HASH_KEY, modelName);
+        Function.Call(Hash.REQUEST_MODEL, hash);
+        for (int i = 0; i < 50 && !Function.Call<bool>(Hash.HAS_MODEL_LOADED, hash); i++)
         {
-            Game.Player.ChangeModel(model);
-            model.MarkAsNoLongerNeeded();
+            Script.Wait(10);
+        }
+        if (Function.Call<bool>(Hash.HAS_MODEL_LOADED, hash))
+        {
+            Function.Call(Hash.SET_PLAYER_MODEL, Game.Player.Handle, hash);
+            Function.Call(Hash.SET_MODEL_AS_NO_LONGER_NEEDED, hash);
         }
     }
 
@@ -304,7 +362,7 @@ public class KurdRP_Online : Script
         Ped target = GetClosestPed(player, 3.5f);
         if (target == null)
         {
-            GTA.UI.Notification.Show("~r~Hich kasik la nzikt niya!");
+            ShowNotif("~r~Hich kasik la nzikt niya!");
             return;
         }
 
@@ -317,14 +375,14 @@ public class KurdRP_Online : Script
             Function.Call(Hash.REQUEST_ANIM_DICT, "mp_arresting");
             target.Task.PlayAnimation("mp_arresting", "idle", 8.0f, -1, AnimationFlags.Loop | AnimationFlags.UpperBodyOnly | AnimationFlags.AllowRotation);
             target.BlockPermanentEvents = true;
-            GTA.UI.Notification.Show(target.IsPlayer ? "~b~Hawrekaw dastgir kra! (Online Sync)" : "~b~Kasaka kalapcha kra!");
+            ShowNotif(target.IsPlayer ? "~b~Hawrekaw dastgir kra! (Online Sync)" : "~b~Kasaka kalapcha kra!");
         }
         else
         {
             Function.Call(Hash.DECOR_SET_BOOL, target, "Malo_Cuff", false);
             target.Task.ClearAll();
             target.BlockPermanentEvents = false;
-            GTA.UI.Notification.Show("~g~Kalapchaka krayawa!");
+            ShowNotif("~g~Kalapchaka krayawa!");
         }
     }
 
@@ -333,14 +391,14 @@ public class KurdRP_Online : Script
         Ped target = GetClosestPed(player, 3.5f);
         if (target == null)
         {
-            GTA.UI.Notification.Show("~r~Zor la kasaka durit, nzik bba bo pshknin!");
+            ShowNotif("~r~Zor la kasaka durit, nzik bba bo pshknin!");
             return;
         }
 
         bool isTargetCuffed = Function.Call<bool>(Hash.DECOR_GET_BOOL, target, "Malo_Cuff");
         if (!isTargetCuffed && !target.IsDead)
         {
-            GTA.UI.Notification.Show("~r~Sarata dabet kasaka kalapcha bkayt inja dzi le bkayt!");
+            ShowNotif("~r~Sarata dabet kasaka kalapcha bkayt inja dzi le bkayt!");
             return;
         }
 
@@ -350,7 +408,7 @@ public class KurdRP_Online : Script
 
         if (robbedEntities.Contains(target.Handle))
         {
-            GTA.UI.Notification.Show("~y~Am shtat peshtr brduwa!");
+            ShowNotif("~y~Am shtat peshtr brduwa!");
             targetCash = 0;
         }
         else
@@ -394,14 +452,14 @@ public class KurdRP_Online : Script
         Ped target = GetClosestPed(player, 5.0f);
         if (target == null || !Function.Call<bool>(Hash.DECOR_GET_BOOL, target, "Malo_Cuff"))
         {
-            GTA.UI.Notification.Show("~r~Sarata dabet kasik kalapcha bkayt!");
+            ShowNotif("~r~Sarata dabet kasik kalapcha bkayt!");
             return;
         }
 
         Vehicle veh = World.GetClosestVehicle(player.Position, 8.0f);
         if (veh == null || !veh.Exists())
         {
-            GTA.UI.Notification.Show("~r~Hich sayarayak la nzikt niya!");
+            ShowNotif("~r~Hich sayarayak la nzikt niya!");
             return;
         }
 
@@ -412,11 +470,11 @@ public class KurdRP_Online : Script
             {
                 Function.Call(Hash.NETWORK_REQUEST_CONTROL_OF_ENTITY, target);
                 target.SetIntoVehicle(veh, seat);
-                GTA.UI.Notification.Show(target.IsPlayer ? "~g~Ferman nardra hawrekaw bcheta naw sayara!" : "~g~Kasaka xraya naw sayara!");
+                ShowNotif(target.IsPlayer ? "~g~Ferman nardra hawrekaw bcheta naw sayara!" : "~g~Kasaka xraya naw sayara!");
                 return;
             }
         }
-        GTA.UI.Notification.Show("~r~Kushni batal la sayarakada niya!");
+        ShowNotif("~r~Kushni batal la sayarakada niya!");
     }
 
     private void DoTakeOutVehicle(Ped player)
@@ -424,7 +482,7 @@ public class KurdRP_Online : Script
         Vehicle veh = World.GetClosestVehicle(player.Position, 8.0f);
         if (veh == null || !veh.Exists())
         {
-            GTA.UI.Notification.Show("~r~Hich sayarayak la nzikt niya!");
+            ShowNotif("~r~Hich sayarayak la nzikt niya!");
             return;
         }
 
@@ -434,61 +492,70 @@ public class KurdRP_Online : Script
             {
                 Function.Call(Hash.NETWORK_REQUEST_CONTROL_OF_ENTITY, p);
                 p.Task.LeaveVehicle(veh, LeaveVehicleFlags.WarpOut);
-                GTA.UI.Notification.Show(p.IsPlayer ? "~y~Ferman nardra hawrekaw la sayara darchet!" : "~y~Kasaka la sayara henraya darawa!");
+                ShowNotif(p.IsPlayer ? "~y~Ferman nardra hawrekaw la sayara darchet!" : "~y~Kasaka la sayara henraya darawa!");
                 return;
             }
         }
-        GTA.UI.Notification.Show("~r~Kasaka la naw sayarada niya!");
+        ShowNotif("~r~Kasaka la naw sayarada niya!");
     }
 
     private void SpawnPoliceVehicle(Ped player, string modelName)
     {
-        Model model = new Model(modelName);
-        model.Request(3000);
-        if (!model.IsInCdImage || !model.IsValid)
+        int hash = Function.Call<int>(Hash.GET_HASH_KEY, modelName);
+        Function.Call(Hash.REQUEST_MODEL, hash);
+        for (int i = 0; i < 50 && !Function.Call<bool>(Hash.HAS_MODEL_LOADED, hash); i++)
         {
-            GTA.UI.Notification.Show("~r~Model load nabu!");
+            Script.Wait(10);
+        }
+
+        if (!Function.Call<bool>(Hash.HAS_MODEL_LOADED, hash))
+        {
+            ShowNotif("~r~Model load nabu!");
             return;
         }
 
         Vector3 spawnPos = player.Position + player.ForwardVector * 3.5f;
-        Vehicle veh = World.CreateVehicle(model, spawnPos, player.Heading);
-        if (veh != null && veh.Exists())
+        int vehHandle = Function.Call<int>(Hash.CREATE_VEHICLE, hash, spawnPos.X, spawnPos.Y, spawnPos.Z, player.Heading, true, true, false);
+        if (vehHandle != 0)
         {
-            Function.Call(Hash.SET_ENTITY_AS_MISSION_ENTITY, veh, true, true);
-            int netId = Function.Call<int>(Hash.VEH_TO_NET, veh);
+            Function.Call(Hash.SET_ENTITY_AS_MISSION_ENTITY, vehHandle, true, true);
+            int netId = Function.Call<int>(Hash.VEH_TO_NET, vehHandle);
             Function.Call(Hash.SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES, netId, true);
-            player.SetIntoVehicle(veh, VehicleSeat.Driver);
-            GTA.UI.Notification.Show("~g~Sayaray Police bo Online amadaya!");
+            Function.Call(Hash.SET_PED_INTO_VEHICLE, player.Handle, vehHandle, -1);
+            ShowNotif("~g~Sayaray Police bo Online amadaya!");
         }
-        else
-        {
-            GTA.UI.Notification.Show("~r~Kisha haya la Spawn!");
-        }
-        model.MarkAsNoLongerNeeded();
+        Function.Call(Hash.SET_MODEL_AS_NO_LONGER_NEEDED, hash);
+    }
+
+    private void ShowNotif(string msg)
+    {
+        Function.Call(Hash.BEGIN_TEXT_COMMAND_THEFEED_POST, "STRING");
+        Function.Call(Hash.ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME, msg);
+        Function.Call(Hash.END_TEXT_COMMAND_THEFEED_POST_TICKER, false, true);
     }
 
     private void DrawKurdMenu()
     {
         string title = "";
-        string footer = "[Up/Down] Jula | [A / Sprint] Dagrtin | [X / Jump] Daxstn";
+        string footer = "[D-Pad] Jula | [Sprint/A] Dagrtin | [Jump/X] Daxstn";
 
-        if (currentMenu == ActiveMenu.RoleMain) { title = "KAM BASH HALDABZHERIT?"; footer = "[Up/Down] Jula | [A] Dagrtin | [X] Garanawa"; }
-        else if (currentMenu == ActiveMenu.RolePolice) { title = "JLI POLICE HALBZHERA"; footer = "[Up/Down] Jula | [A] Dagrtin | [X] Garanawa"; }
-        else if (currentMenu == ActiveMenu.RoleGang) { title = "JLI GANG HALBZHERA"; footer = "[Up/Down] Jula | [A] Dagrtin | [X] Garanawa"; }
+        if (currentMenu == ActiveMenu.RoleMain) { title = "KAM BASH HALDABZHERIT?"; footer = "[D-Pad] Jula | [A] Dagrtin | [X] Daxstn"; }
+        else if (currentMenu == ActiveMenu.RolePolice) { title = "JLI POLICE HALBZHERA"; footer = "[D-Pad] Jula | [A] Dagrtin | [X] Garanawa"; }
+        else if (currentMenu == ActiveMenu.RoleGang) { title = "JLI GANG HALBZHERA"; footer = "[D-Pad] Jula | [A] Dagrtin | [X] Garanawa"; }
         else if (currentMenu == ActiveMenu.PoliceAction) { title = "MENUY POLICE W DZIKRDN"; }
-        else if (currentMenu == ActiveMenu.RobberyPocket) { title = "SHTAKANI NAW GIRFANI"; footer = "[Up/Down] Jula | [A] Brdn | [X] Garanawa"; }
+        else if (currentMenu == ActiveMenu.RobberyPocket) { title = "SHTAKANI NAW GIRFANI"; footer = "[D-Pad] Jula | [A] Brdn | [X] Garanawa"; }
         else if (currentMenu == ActiveMenu.Garage) { title = "GARAJI SAYARAY POLICE"; }
 
         List<string> items = GetMenuItems();
         float x = 0.50f;
-        float y = 0.30f;
+        float y = 0.24f;
         float width = 0.34f;
 
-        Function.Call(Hash.DRAW_RECT, x, y - 0.08f, width, 0.08f, 220, 20, 20, 215);
-        Function.Call(Hash.DRAW_RECT, x, y, width, 0.08f, 250, 250, 250, 215);
-        Function.Call(Hash.DRAW_RECT, x, y + 0.08f, width, 0.08f, 20, 150, 40, 215);
-        Function.Call(Hash.DRAW_RECT, x, y, 0.035f, 0.055f, 255, 200, 0, 230);
+        // کێشانی ئاڵای کوردستان (کەمێک لە سەرەوەتر تا نەکەوێتە سەر دوگمەکان)
+        Function.Call(Hash.DRAW_RECT, x, y - 0.08f, width, 0.08f, 220, 20, 20, 220);
+        Function.Call(Hash.DRAW_RECT, x, y, width, 0.08f, 250, 250, 250, 220);
+        Function.Call(Hash.DRAW_RECT, x, y + 0.08f, width, 0.08f, 20, 150, 40, 220);
+        Function.Call(Hash.DRAW_RECT, x, y, 0.035f, 0.055f, 255, 200, 0, 240);
 
         DrawText2D(title, x, y - 0.105f, 0.42f, Color.White, true);
 
@@ -501,7 +568,7 @@ public class KurdRP_Online : Script
             DrawText2D(text, x, itemY, 0.36f, col, true);
         }
 
-        DrawText2D(footer, x, y + 0.13f, 0.28f, Color.White, true);
+        DrawText2D(footer, x, y + 0.125f, 0.28f, Color.White, true);
     }
 
     private void DrawText2D(string text, float x, float y, float scale, Color color, bool center)
