@@ -1,0 +1,18 @@
+name: Build GTA5 DLL
+on: [push]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download SHVDN3
+        run: |
+          Invoke-WebRequest -Uri "https://github.com" -OutFile "shvdn.zip"
+          Expand-Archive -Path "shvdn.zip" -DestinationPath "shvdn"
+      - name: Compile DLL
+        run: |
+          & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:library /out:KurdRP_Online.dll /reference:shvdn\ScriptHookVDotNet3.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll KurdRP_Online.cs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KurdRP_Online
+          path: KurdRP_Online.dll
