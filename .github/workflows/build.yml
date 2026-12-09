@@ -7,11 +7,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download SHVDN3
         run: |
-          Invoke-WebRequest -Uri "https://github.com" -OutFile "shvdn.zip"
+          $release = Invoke-RestMethod -Uri "https://github.com"
+          $asset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "shvdn.zip"
           Expand-Archive -Path "shvdn.zip" -DestinationPath "shvdn"
       - name: Compile DLL
         run: |
-          & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:library /out:KurdRP_Online.dll /reference:shvdn\ScriptHookVDotNet3.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll KurdRP_Online.cs
+          $dll = Get-ChildItem -Path "shvdn" -Filter "ScriptHookVDotNet3.dll" -Recurse | Select-Object -First 1
+          & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:library /out:KurdRP_Online.dll /reference:$($dll.FullName) /reference:System.Drawing.dll /reference:System.Windows.Forms.dll KurdRP_Online.cs
       - uses: actions/upload-artifact@v4
         with:
           name: KurdRP_Online
