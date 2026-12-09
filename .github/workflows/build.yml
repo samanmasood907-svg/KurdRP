@@ -6,11 +6,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Download SHVDN3
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $u = "https://" + "https://github.com"
-          $rel = Invoke-RestMethod -Uri $u -Headers @{"User-Agent"="Mozilla/5.0"}
-          $zip = ($rel.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1).browser_download_url
-          Invoke-WebRequest -Uri $zip -OutFile "shvdn.zip"
+          gh release download --repo scripthookvdotnet/scripthookvdotnet --pattern "*.zip" --output shvdn.zip
           Expand-Archive -Path "shvdn.zip" -DestinationPath "shvdn"
       - name: Compile DLL
         run: |
